@@ -185,7 +185,7 @@ def main():
             "cargo", "test",
             "--manifest-path", "rust_src/Cargo.toml",
             "--target", target_name,
-            "--", "--nocapture"
+            "--", "--nocapture", "--test-threads=1"
         ]
         try:
             subprocess.run(cmd, check=True)
