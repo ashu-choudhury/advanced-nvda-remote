@@ -99,9 +99,12 @@ def build_single_target(arch_folder, target_name):
         _, host_target = get_host_default_target("windows")
         if target_name != host_target:
             # Cross-compiling on Windows (e.g. x64 host -> x86 or arm64 target):
-            # Prevent pyo3 from linking the host x64 python3.lib and use
-            # pyo3's generate-import-lib feature for the target architecture.
+            # pyo3-build-config treats all Windows targets as compatible with the host
+            # unless PYO3_CROSS_PYTHON_* is set, which triggers target-specific
+            # import lib generation via pyo3's generate-import-lib feature.
             env["PYO3_NO_PYTHON"] = "1"
+            env["PYO3_CROSS_PYTHON_VERSION"] = "3.11"
+            env["PYO3_CROSS_PYTHON_IMPLEMENTATION"] = "CPython"
 
     build_tool = ["cargo", "zigbuild"] if use_zigbuild else ["cargo", "build"]
 
