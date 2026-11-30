@@ -2,6 +2,7 @@ import os
 import sys
 import ctypes
 from ctypes import wintypes
+from pathlib import Path
 import zipfile
 import tempfile
 import uuid
@@ -20,44 +21,36 @@ CF_HDROP = 15
 GMEM_MOVEABLE = 0x0002
 GMEM_ZEROINIT = 0x0040
 
-# Load DLLs
-user32 = ctypes.windll.user32
-kernel32 = ctypes.windll.kernel32
-shell32 = ctypes.windll.shell32
+if sys.platform == "win32":
+    user32 = ctypes.windll.user32
+    kernel32 = ctypes.windll.kernel32
+    shell32 = ctypes.windll.shell32
 
-# Configure ctypes signatures for 64-bit/32-bit Windows compatibility
-user32.OpenClipboard.argtypes = [ctypes.c_void_p]
-user32.OpenClipboard.restype = ctypes.c_int
-
-user32.GetClipboardData.argtypes = [ctypes.c_uint]
-user32.GetClipboardData.restype = ctypes.c_void_p
-
-user32.SetClipboardData.argtypes = [ctypes.c_uint, ctypes.c_void_p]
-user32.SetClipboardData.restype = ctypes.c_void_p
-
-user32.CloseClipboard.argtypes = []
-user32.CloseClipboard.restype = ctypes.c_int
-
-user32.EmptyClipboard.argtypes = []
-user32.EmptyClipboard.restype = ctypes.c_int
-
-user32.RegisterClipboardFormatW.argtypes = [ctypes.c_wchar_p]
-user32.RegisterClipboardFormatW.restype = ctypes.c_uint
-
-kernel32.GlobalAlloc.argtypes = [ctypes.c_uint, ctypes.c_size_t]
-kernel32.GlobalAlloc.restype = ctypes.c_void_p
-
-kernel32.GlobalFree.argtypes = [ctypes.c_void_p]
-kernel32.GlobalFree.restype = ctypes.c_void_p
-
-kernel32.GlobalLock.argtypes = [ctypes.c_void_p]
-kernel32.GlobalLock.restype = ctypes.c_void_p
-
-kernel32.GlobalUnlock.argtypes = [ctypes.c_void_p]
-kernel32.GlobalUnlock.restype = ctypes.c_int
-
-shell32.DragQueryFileW.argtypes = [ctypes.c_void_p, ctypes.c_uint, ctypes.c_void_p, ctypes.c_uint]
-shell32.DragQueryFileW.restype = ctypes.c_uint
+    # Configure ctypes signatures for 64-bit/32-bit Windows compatibility.
+    user32.OpenClipboard.argtypes = [ctypes.c_void_p]
+    user32.OpenClipboard.restype = ctypes.c_int
+    user32.GetClipboardData.argtypes = [ctypes.c_uint]
+    user32.GetClipboardData.restype = ctypes.c_void_p
+    user32.SetClipboardData.argtypes = [ctypes.c_uint, ctypes.c_void_p]
+    user32.SetClipboardData.restype = ctypes.c_void_p
+    user32.CloseClipboard.argtypes = []
+    user32.CloseClipboard.restype = ctypes.c_int
+    user32.EmptyClipboard.argtypes = []
+    user32.EmptyClipboard.restype = ctypes.c_int
+    user32.RegisterClipboardFormatW.argtypes = [ctypes.c_wchar_p]
+    user32.RegisterClipboardFormatW.restype = ctypes.c_uint
+    kernel32.GlobalAlloc.argtypes = [ctypes.c_uint, ctypes.c_size_t]
+    kernel32.GlobalAlloc.restype = ctypes.c_void_p
+    kernel32.GlobalFree.argtypes = [ctypes.c_void_p]
+    kernel32.GlobalFree.restype = ctypes.c_void_p
+    kernel32.GlobalLock.argtypes = [ctypes.c_void_p]
+    kernel32.GlobalLock.restype = ctypes.c_void_p
+    kernel32.GlobalUnlock.argtypes = [ctypes.c_void_p]
+    kernel32.GlobalUnlock.restype = ctypes.c_int
+    shell32.DragQueryFileW.argtypes = [ctypes.c_void_p, ctypes.c_uint, ctypes.c_void_p, ctypes.c_uint]
+    shell32.DragQueryFileW.restype = ctypes.c_uint
+else:
+    user32 = kernel32 = shell32 = None
 
 class DROPFILES(ctypes.Structure):
     _fields_ = (
@@ -86,7 +79,14 @@ def sanitize_filename(filename):
     return cleaned
 
 def get_files_from_clipboard():
-    """Retrieve absolute file paths from the Windows Clipboard using CF_HDROP."""
+    """Retrieve absolute file paths from the desktop clipboard.
+
+    Linux desktops do not have Windows' CF_HDROP format. A portable file-URI
+    clipboard is used when GTK exposes it; on compositors that do not expose
+    file URIs, callers receive an empty list rather than failing the add-on.
+    """
+    if sys.platform != "win32":
+        return _linux_clipboard_files()
     files = []
     # Retry briefly in case another process temporarily holds clipboard
     for _ in range(5):
@@ -111,6 +111,10 @@ def get_files_from_clipboard():
 
 def set_clipboard_hdrop_and_move(file_paths):
     """Set the clipboard to files/folders and instruct target application to Cut (MOVE)."""
+    if sys.platform != "win32":
+        # Wayland does not provide a universally reliable file clipboard API.
+        # Linux receivers save files to Downloads and announce that location.
+        return bool(file_paths)
     if not file_paths:
         return False
 
@@ -179,6 +183,53 @@ def set_clipboard_hdrop_and_move(file_paths):
         kernel32.GlobalFree(h_effect)
 
     return success
+
+
+def _linux_clipboard_files():
+    """Read local ``text/uri-list`` entries offered by GTK's clipboard."""
+    try:
+        import gi
+        gi.require_version("Gtk", "3.0")
+        gi.require_version("Gdk", "3.0")
+        from gi.repository import Gdk, Gtk
+        from urllib.parse import unquote, urlparse
+
+        clipboard = Gtk.Clipboard.get(Gdk.SELECTION_CLIPBOARD)
+        selection = clipboard.wait_for_contents(Gdk.Atom.intern("text/uri-list", False))
+        if selection is None:
+            return []
+        text = selection.get_data().decode("utf-8", errors="replace")
+        paths = []
+        for line in text.splitlines():
+            if not line or line.startswith("#"):
+                continue
+            parsed = urlparse(line)
+            if parsed.scheme == "file":
+                path = unquote(parsed.path)
+                if os.path.exists(path):
+                    paths.append(path)
+        return paths
+    except Exception as error:
+        log.debugWarning(f"P2P File Transfer: Linux clipboard has no readable file URIs: {error}")
+        return []
+
+
+def _linux_downloads_dir():
+    """Return the user's Downloads directory without depending on a shell."""
+    configured = os.environ.get("XDG_DOWNLOAD_DIR")
+    if configured:
+        return os.path.expandvars(configured.replace("$HOME", str(Path.home())))
+    return str(Path.home() / "Downloads")
+
+
+def _unique_path(directory, filename):
+    candidate = os.path.join(directory, filename)
+    stem, suffix = os.path.splitext(filename)
+    number = 2
+    while os.path.exists(candidate):
+        candidate = os.path.join(directory, f"{stem} ({number}){suffix}")
+        number += 1
+    return candidate
 
 class FileSenderThread(threading.Thread):
     def __init__(self, paths, send_fn, send_chunk_fn, get_buffered_amount_fn):
@@ -408,7 +459,12 @@ class FileReceiver:
         try:
             if is_zip:
                 wx.CallAfter(ui.message, "Extracting files...")
-                extract_dir = os.path.join(tempfile.gettempdir(), f"nvda_ext_{uuid.uuid4().hex}")
+                if sys.platform == "win32":
+                    extract_dir = os.path.join(tempfile.gettempdir(), f"nvda_ext_{uuid.uuid4().hex}")
+                else:
+                    downloads = _linux_downloads_dir()
+                    os.makedirs(downloads, exist_ok=True)
+                    extract_dir = _unique_path(downloads, f"advanced-nvda-remote-{uuid.uuid4().hex[:8]}")
                 os.makedirs(extract_dir, exist_ok=True)
                 
                 with zipfile.ZipFile(temp_path, 'r') as zf:
@@ -428,9 +484,14 @@ class FileReceiver:
                 final_paths = [os.path.join(extract_dir, name) for name in os.listdir(extract_dir)]
             else:
                 safe_name = sanitize_filename(filename)
-                dest_path = os.path.join(tempfile.gettempdir(), safe_name)
+                if sys.platform == "win32":
+                    dest_path = os.path.join(tempfile.gettempdir(), safe_name)
+                else:
+                    downloads = _linux_downloads_dir()
+                    os.makedirs(downloads, exist_ok=True)
+                    dest_path = _unique_path(downloads, safe_name)
                 # Overwrite if exists
-                if os.path.exists(dest_path):
+                if sys.platform == "win32" and os.path.exists(dest_path):
                     try:
                         os.remove(dest_path)
                     except Exception:
@@ -438,7 +499,13 @@ class FileReceiver:
                 os.rename(temp_path, dest_path)
                 final_paths = [dest_path]
 
-            if set_clipboard_hdrop_and_move(final_paths):
+            if sys.platform != "win32":
+                location = final_paths[0] if len(final_paths) == 1 else os.path.dirname(final_paths[0])
+                wx.CallAfter(ui.message, f"File transfer complete. Saved to {location}")
+                wx.CallAfter(tones.beep, 659, 100)
+                time.sleep(0.1)
+                wx.CallAfter(tones.beep, 523, 150)
+            elif set_clipboard_hdrop_and_move(final_paths):
                 wx.CallAfter(ui.message, "File ready. Press Control V to paste.")
                 wx.CallAfter(tones.beep, 659, 100)
                 time.sleep(0.1)

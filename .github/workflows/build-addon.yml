@@ -13,9 +13,9 @@ permissions:
   contents: write
 
 jobs:
-  build:
+  build-windows:
+    name: Build Windows Native Libraries
     runs-on: windows-latest
-
     env:
       CMAKE_VAR_CMAKE_POLICY_VERSION_MINIMUM: "3.5"
 
@@ -38,9 +38,158 @@ jobs:
       with:
         workspaces: "rust_src -> target"
 
-    - name: Build and Package NVDA Add-on
+    - name: Run Tests
       run: |
-        python build.py --all
+        python build.py --test
+
+    - name: Build Windows Targets
+      run: |
+        python build.py --platform windows --all --compile-only
+
+    - name: Upload Windows Libraries Artifact
+      uses: actions/upload-artifact@v4
+      with:
+        name: windows-libs
+        path: addon/lib/windows/
+        if-no-files-found: error
+
+  build-linux-x86_64:
+    name: Build Linux x86_64 Native Library
+    runs-on: ubuntu-latest
+
+    steps:
+    - name: Checkout repository
+      uses: actions/checkout@v4
+
+    - name: Set up Python
+      uses: actions/setup-python@v5
+      with:
+        python-version: '3.11'
+
+    - name: Set up Rust toolchain
+      uses: dtolnay/rust-toolchain@stable
+      with:
+        targets: x86_64-unknown-linux-gnu
+
+    - name: Rust Cache
+      uses: Swatinem/rust-cache@v2
+      with:
+        workspaces: "rust_src -> target"
+
+    - name: Run Tests
+      run: |
+        python build.py --test
+
+    - name: Build Linux x86_64 Target
+      run: |
+        python build.py --platform linux --compile-only
+
+    - name: Verify no libopus dynamic dependency in Linux .so
+      run: |
+        # Guard against regressions where the opus crate leaks into the Linux build
+        # and dynamically links libopus, which would cause "undefined symbol: opus_encoder_ctl"
+        # on systems without libopus installed.
+        SO=addon/lib/linux/x86_64/p2p_webrtc.so
+        if readelf -d "$SO" | grep -q "libopus"; then
+          echo "ERROR: $SO has an unexpected NEEDED entry for libopus.so."
+          echo "The 'opus' crate must only be compiled for Windows (cfg(windows))."
+          echo "Check Cargo.toml: opus must remain under [target.'cfg(windows)'.dependencies]."
+          readelf -d "$SO" | grep NEEDED
+          exit 1
+        fi
+        echo "OK: No libopus dynamic dependency found in $SO"
+        echo "Dynamic dependencies:"
+        readelf -d "$SO" | grep NEEDED
+
+    - name: Upload Linux x86_64 Library Artifact
+      uses: actions/upload-artifact@v4
+      with:
+        name: linux-x86_64-lib
+        path: addon/lib/linux/x86_64/
+        if-no-files-found: error
+
+  build-linux-arm64:
+    name: Build Linux ARM64 Native Library
+    runs-on: ubuntu-24.04-arm
+    continue-on-error: true
+
+    steps:
+    - name: Checkout repository
+      uses: actions/checkout@v4
+
+    - name: Set up Python
+      uses: actions/setup-python@v5
+      with:
+        python-version: '3.11'
+
+    - name: Set up Rust toolchain
+      uses: dtolnay/rust-toolchain@stable
+      with:
+        targets: aarch64-unknown-linux-gnu
+
+    - name: Rust Cache
+      uses: Swatinem/rust-cache@v2
+      with:
+        workspaces: "rust_src -> target"
+
+    - name: Build Linux ARM64 Target
+      run: |
+        python build.py --platform linux --target aarch64-unknown-linux-gnu --compile-only
+
+    - name: Verify no libopus dynamic dependency in Linux ARM64 .so
+      run: |
+        SO=addon/lib/linux/aarch64/p2p_webrtc.so
+        if [ -f "$SO" ] && readelf -d "$SO" | grep -q "libopus"; then
+          echo "ERROR: $SO has an unexpected NEEDED entry for libopus.so."
+          echo "The 'opus' crate must only be compiled for Windows (cfg(windows))."
+          readelf -d "$SO" | grep NEEDED
+          exit 1
+        fi
+        echo "OK: No libopus dynamic dependency in $SO (or file not present)"
+
+    - name: Upload Linux ARM64 Library Artifact
+      uses: actions/upload-artifact@v4
+      with:
+        name: linux-arm64-lib
+        path: addon/lib/linux/aarch64/
+        if-no-files-found: ignore
+
+  package:
+    name: Assemble Multi-Platform Add-on Package
+    needs: [build-windows, build-linux-x86_64]
+    runs-on: ubuntu-latest
+
+    steps:
+    - name: Checkout repository
+      uses: actions/checkout@v4
+
+    - name: Set up Python
+      uses: actions/setup-python@v5
+      with:
+        python-version: '3.11'
+
+    - name: Download Windows Libraries
+      uses: actions/download-artifact@v4
+      with:
+        name: windows-libs
+        path: addon/lib/windows
+
+    - name: Download Linux x86_64 Library
+      uses: actions/download-artifact@v4
+      with:
+        name: linux-x86_64-lib
+        path: addon/lib/linux/x86_64
+
+    - name: Download Linux ARM64 Library (if built)
+      uses: actions/download-artifact@v4
+      continue-on-error: true
+      with:
+        name: linux-arm64-lib
+        path: addon/lib/linux/aarch64
+
+    - name: Package Unified Multi-Platform NVDA Add-on
+      run: |
+        python build.py --package-only
 
     - name: Upload Packaged Add-on Artifact
       uses: actions/upload-artifact@v4

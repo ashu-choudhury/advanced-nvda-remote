@@ -13,6 +13,7 @@ use webrtc::ice_transport::ice_candidate::RTCIceCandidateInit;
 use webrtc::data_channel::RTCDataChannel;
 use webrtc::peer_connection::sdp::session_description::RTCSessionDescription;
 use bytes::Bytes;
+#[cfg(windows)]
 use crate::audio::{AudioPipeline, JitterBuffer};
 
 pub static RUNTIME: Lazy<Runtime> = Lazy::new(|| {
@@ -47,6 +48,7 @@ struct PeerState {
     received_condvar: Arc<Condvar>,
 }
 
+#[cfg(windows)]
 #[allow(dead_code)]
 struct AudioState {
     pipeline: AudioPipeline,
@@ -57,6 +59,7 @@ struct AudioState {
     decoder: Arc<Mutex<opus::Decoder>>,
 }
 
+#[cfg(windows)]
 static AUDIO_STATE: Lazy<Mutex<Option<AudioState>>> = Lazy::new(|| Mutex::new(None));
 static STATE: Lazy<Mutex<Option<PeerState>>> = Lazy::new(|| Mutex::new(None));
 
@@ -172,6 +175,7 @@ pub fn init_leader(stun_servers: Vec<String>) -> Result<(), String> {
             .map_err(|e| format!("Failed to create Audio Data Channel: {:?}", e))?;
         let audio_dc_shared = Arc::clone(&audio_dc);
  
+        #[cfg(windows)]
         audio_dc.on_message(Box::new(move |msg| {
             let data = msg.data.clone();
             let audio_state_guard = AUDIO_STATE.lock().unwrap();
@@ -192,6 +196,11 @@ pub fn init_leader(stun_servers: Vec<String>) -> Result<(), String> {
                     }
                 }
             }
+            Box::pin(async {})
+        }));
+
+        #[cfg(not(windows))]
+        audio_dc.on_message(Box::new(move |_msg| {
             Box::pin(async {})
         }));
  
@@ -319,6 +328,7 @@ pub fn init_follower(stun_servers: Vec<String>) -> Result<(), String> {
 
             if label == "nvda-remote-audio" {
                 let audio_dc = Arc::clone(&dc);
+                #[cfg(windows)]
                 audio_dc.on_message(Box::new(move |msg| {
                     let data = msg.data.clone();
                     let audio_state_guard = AUDIO_STATE.lock().unwrap();
@@ -339,6 +349,11 @@ pub fn init_follower(stun_servers: Vec<String>) -> Result<(), String> {
                             }
                         }
                     }
+                    Box::pin(async {})
+                }));
+
+                #[cfg(not(windows))]
+                audio_dc.on_message(Box::new(move |_msg| {
                     Box::pin(async {})
                 }));
 
@@ -580,6 +595,7 @@ pub fn is_connected() -> Result<bool, String> {
     }
 }
 
+#[cfg(windows)]
 pub fn start_audio() -> Result<(), String> {
     let mut audio_state_guard = AUDIO_STATE.lock().unwrap();
     if audio_state_guard.is_some() {
@@ -648,12 +664,14 @@ pub fn start_audio() -> Result<(), String> {
     Ok(())
 }
 
+#[cfg(windows)]
 pub fn stop_audio() -> Result<(), String> {
     let mut audio_state_guard = AUDIO_STATE.lock().unwrap();
     *audio_state_guard = None;
     Ok(())
 }
 
+#[cfg(windows)]
 pub fn set_mic_muted(muted: bool) -> Result<(), String> {
     let audio_state_guard = AUDIO_STATE.lock().unwrap();
     if let Some(ref audio_state) = *audio_state_guard {
@@ -663,6 +681,7 @@ pub fn set_mic_muted(muted: bool) -> Result<(), String> {
     Ok(())
 }
 
+#[cfg(windows)]
 pub fn is_mic_muted() -> Result<bool, String> {
     let audio_state_guard = AUDIO_STATE.lock().unwrap();
     if let Some(ref audio_state) = *audio_state_guard {
@@ -673,6 +692,7 @@ pub fn is_mic_muted() -> Result<bool, String> {
     }
 }
 
+#[cfg(windows)]
 pub fn is_audio_active() -> Result<bool, String> {
     let audio_state_guard = AUDIO_STATE.lock().unwrap();
     if let Some(ref audio_state) = *audio_state_guard {
@@ -684,6 +704,31 @@ pub fn is_audio_active() -> Result<bool, String> {
     } else {
         Ok(false)
     }
+}
+
+#[cfg(not(windows))]
+pub fn start_audio() -> Result<(), String> {
+    Err("Audio is not supported on Linux".to_string())
+}
+
+#[cfg(not(windows))]
+pub fn stop_audio() -> Result<(), String> {
+    Ok(())
+}
+
+#[cfg(not(windows))]
+pub fn set_mic_muted(_muted: bool) -> Result<(), String> {
+    Err("Audio is not supported on Linux".to_string())
+}
+
+#[cfg(not(windows))]
+pub fn is_mic_muted() -> Result<bool, String> {
+    Ok(true)
+}
+
+#[cfg(not(windows))]
+pub fn is_audio_active() -> Result<bool, String> {
+    Ok(false)
 }
 
 pub fn send_file_message(msg: String) -> Result<bool, String> {
@@ -775,6 +820,7 @@ pub fn close() -> Result<(), String> {
     Ok(())
 }
 
+#[cfg(windows)]
 pub fn check_default_devices_changed() -> Result<bool, String> {
     let audio_state_guard = AUDIO_STATE.lock().unwrap();
     if let Some(ref audio_state) = *audio_state_guard {
@@ -802,6 +848,11 @@ pub fn check_default_devices_changed() -> Result<bool, String> {
     } else {
         Ok(false)
     }
+}
+
+#[cfg(not(windows))]
+pub fn check_default_devices_changed() -> Result<bool, String> {
+    Ok(false)
 }
 
 #[cfg(test)]
@@ -856,6 +907,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(windows)]
     fn test_default_devices_changed_detection() {
         let _guard = TEST_MUTEX.lock().unwrap();
         let _ = stop_audio();

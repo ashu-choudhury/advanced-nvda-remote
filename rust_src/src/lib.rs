@@ -1,3 +1,9 @@
+// IMPORTANT: The audio module (and its opus/cpal/sonora dependencies) is compiled
+// only on Windows. Removing the cfg(windows) gate here would cause the Linux .so
+// to dynamically link libopus, producing the runtime error:
+//   "undefined symbol: opus_encoder_ctl"
+// on systems without libopus installed. Audio streaming is not supported on Linux.
+#[cfg(windows)]
 pub mod audio;
 pub mod webrtc;
 

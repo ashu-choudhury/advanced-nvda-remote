@@ -12,6 +12,8 @@ __pycache__/
 .DS_Store
 Thumbs.db
 
-# Packaged add-on binary
+# Packaged add-on binary and native libraries
 *.nvda-addon
 *.pyd
+*.so
+*.so.*

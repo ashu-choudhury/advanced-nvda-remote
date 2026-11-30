@@ -1,7 +1,5 @@
 import sys
 import os
-import platform
-import struct
 import threading
 import time
 import socket
@@ -9,35 +7,31 @@ import ssl
 import select
 import globalPluginHandler
 import json
+from . import platform_support
 from . import p2p_file_transfer
 from . import updater
 from logHandler import log
 
-def get_architecture_folder():
-    machine = platform.machine().lower()
-    is_64bit = struct.calcsize("P") == 8
-    
-    if not is_64bit:
-        # 32-bit processes (like NVDA x86 under WoW64) can only load x86 native modules
-        return "x86"
-    
-    # 64-bit processes: check for ARM64 vs standard AMD64/x86_64
-    if "arm" in machine or "aarch64" in machine:
-        return "arm64"
-    else:
-        return "x64"
-
-# Inject the architecture-specific lib folder into sys.path
+# Inject the platform- and architecture-specific lib folder into sys.path.
 addon_root = os.path.dirname(os.path.dirname(os.path.dirname(__file__)))
-arch_folder = get_architecture_folder()
-lib_dir = os.path.join(addon_root, "lib", arch_folder)
-if lib_dir not in sys.path:
+try:
+    lib_dir = platform_support.native_library_dir(addon_root)
+except RuntimeError as error:
+    lib_dir = ""
+    log.error(f"P2P Override: {error}")
+if lib_dir and lib_dir not in sys.path:
     sys.path.insert(0, lib_dir)
 
-# Also fallback to root lib directory for backward compatibility
-fallback_lib_dir = os.path.join(addon_root, "lib")
-if fallback_lib_dir not in sys.path:
-    sys.path.append(fallback_lib_dir)
+# On Linux, audio streaming is disabled to eliminate ALSA/cpal dynamic
+# library dependencies and avoid import errors.
+
+# Keep existing Windows installations working while releases transition from
+# lib/x64, lib/x86 and lib/arm64 to the platform-specific layout.
+if sys.platform == "win32":
+    _legacy_arch = platform_support.native_platform_and_arch()[1]
+    fallback_lib_dir = os.path.join(addon_root, "lib", _legacy_arch)
+    if fallback_lib_dir not in sys.path:
+        sys.path.append(fallback_lib_dir)
 
 try:
     import p2p_webrtc
@@ -181,11 +175,14 @@ class P2PRelayTransport(RelayTransport):
                                 self.relay_sock = None
                                 self.serverSock = None
                         log.info("P2P Override: Relay socket closed. Direct WebRTC P2P channel is active.")
-                        try:
-                            p2p_webrtc.start_audio()
-                            log.info("P2P Override: Audio pipeline started successfully.")
-                        except Exception as e:
-                            log.error(f"P2P Override: Failed to start audio pipeline: {e}")
+                        if platform_support.is_audio_supported():
+                            try:
+                                p2p_webrtc.start_audio()
+                                log.info("P2P Override: Audio pipeline started successfully.")
+                            except Exception as e:
+                                log.error(f"P2P Override: Failed to start audio pipeline: {e}")
+                        else:
+                            log.info("P2P Override: Audio feature is disabled on Linux.")
                 else:
                     # Read from direct WebRTC Data Channel (combined control & file events)
                     try:
@@ -210,19 +207,20 @@ class P2PRelayTransport(RelayTransport):
                         break
 
                     # Periodically verify audio pipeline health (every 2 seconds)
-                    now = time.time()
-                    if now - last_audio_check > 2.0:
-                        last_audio_check = now
-                        try:
-                            if not p2p_webrtc.is_audio_active() or p2p_webrtc.check_default_devices_changed():
-                                log.warn("P2P Override: Audio pipeline inactive or default audio devices changed. Restarting...")
-                                was_muted = p2p_webrtc.is_mic_muted()
-                                p2p_webrtc.stop_audio()
-                                p2p_webrtc.start_audio()
-                                p2p_webrtc.set_mic_muted(was_muted)
-                                log.info("P2P Override: Audio pipeline recovered successfully.")
-                        except Exception as e:
-                            log.error(f"P2P Override: Failed to recover audio pipeline: {e}")
+                    if platform_support.is_audio_supported():
+                        now = time.time()
+                        if now - last_audio_check > 2.0:
+                            last_audio_check = now
+                            try:
+                                if not p2p_webrtc.is_audio_active() or p2p_webrtc.check_default_devices_changed():
+                                    log.warn("P2P Override: Audio pipeline inactive or default audio devices changed. Restarting...")
+                                    was_muted = p2p_webrtc.is_mic_muted()
+                                    p2p_webrtc.stop_audio()
+                                    p2p_webrtc.start_audio()
+                                    p2p_webrtc.set_mic_muted(was_muted)
+                                    log.info("P2P Override: Audio pipeline recovered successfully.")
+                            except Exception as e:
+                                log.error(f"P2P Override: Failed to recover audio pipeline: {e}")
         finally:
             log.info("P2P Override: Exited transport read loop. Cleaning up...")
             self.use_webrtc = False
@@ -232,10 +230,11 @@ class P2PRelayTransport(RelayTransport):
             self.connectedEvent.clear()
             self.transportDisconnected.notify()
             self._disconnect()
-            try:
-                p2p_webrtc.stop_audio()
-            except Exception:
-                pass
+            if platform_support.is_audio_supported():
+                try:
+                    p2p_webrtc.stop_audio()
+                except Exception:
+                    pass
             if hasattr(self, "file_receiver") and self.file_receiver:
                 self.file_receiver.cleanup()
                 self.file_receiver = None
@@ -526,6 +525,10 @@ class GlobalPlugin(globalPluginHandler.GlobalPlugin):
     scriptCategory = "Advanced NVDA Remote"
 
     def script_toggleMicrophone(self, gesture):
+        if not platform_support.is_audio_supported():
+            ui.message("For Linux, it is currently not supported.")
+            return
+
         if not webrtc_available:
             gesture.send()
             return

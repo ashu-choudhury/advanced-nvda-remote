@@ -48,12 +48,18 @@ These shortcuts can be used during an active P2P remote session (customizable in
 
 ## Development
 
-If you want to build the add-on from source, you need the Rust toolchain and Python 3.10+ installed on Windows.
+If you want to build the add-on from source, you need Rust and Python 3.10+.
+Windows builds use the existing MSVC targets with full WebRTC audio support. Linux builds produce a standalone `.so` with zero external audio/ALSA dependencies (the audio feature is disabled on Linux to ensure compatibility across all distributions without import errors).
 
 Run the build script from the root directory:
-* **Build for your PC:** `python build.py`
-* **Build for all PCs (x64, x86, ARM64):** `python build.py --all`
-* **Run test suite:** `python build.py --test`
+* **Build and package for your PC:** `python build.py`
+* **Build all architectures for the current platform:** `python build.py --all`
+* **Compile native libraries only:** `python build.py --compile-only`
+* **Package existing libraries without compiling:** `python build.py --package-only`
+* **Target a specific platform:** `python build.py --platform [windows|linux]`
+* **Run test suite (Python and Rust):** `python build.py --test`
+
+In GitHub Actions, Windows and Linux builds run on their respective host runners in parallel, and are automatically assembled into a single unified multi-platform `.nvda-addon` package containing both Windows (`.pyd`) and Linux (`.so`) native modules.
 
 ---
 
