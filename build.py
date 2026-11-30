@@ -95,6 +95,13 @@ def build_single_target(arch_folder, target_name):
         print(f"Configuring Zig cross-compilation toolchain for {target_name}...")
         env = prepare_zig_linux_env(target_name)
         use_zigbuild = True
+    elif platform_folder == "windows" and HOST_PLATFORM == "windows":
+        _, host_target = get_host_default_target("windows")
+        if target_name != host_target:
+            # Cross-compiling on Windows (e.g. x64 host -> x86 or arm64 target):
+            # Prevent pyo3 from linking the host x64 python3.lib and use
+            # pyo3's generate-import-lib feature for the target architecture.
+            env["PYO3_NO_PYTHON"] = "1"
 
     build_tool = ["cargo", "zigbuild"] if use_zigbuild else ["cargo", "build"]
 
