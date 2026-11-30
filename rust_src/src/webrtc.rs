@@ -909,6 +909,10 @@ mod tests {
     #[test]
     #[cfg(windows)]
     fn test_default_devices_changed_detection() {
+        if std::env::var_os("CI").is_some() {
+            println!("Skipping CPAL/WASAPI hardware test in headless CI environment.");
+            return;
+        }
         let _guard = TEST_MUTEX.lock().unwrap();
         let _ = stop_audio();
         let _ = close();

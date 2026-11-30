@@ -13,6 +13,10 @@ mod tests {
 
     #[test]
     fn test_audio_devices_diagnostic() {
+        if std::env::var_os("CI").is_some() {
+            println!("Skipping CPAL/WASAPI hardware test in headless CI environment.");
+            return;
+        }
         let host = cpal::default_host();
         println!("\n=== AUDIO DEVICES DIAGNOSTIC ===");
         println!("CPAL Host: {:?}", host.id());
@@ -61,6 +65,10 @@ mod tests {
 
     #[test]
     fn test_pipeline_initialization() {
+        if std::env::var_os("CI").is_some() {
+            println!("Skipping CPAL/WASAPI hardware test in headless CI environment.");
+            return;
+        }
         let host = cpal::default_host();
         if host.default_input_device().is_none() || host.default_output_device().is_none() {
             println!("Skipping audio pipeline test: missing input or output device (headless runner).");
@@ -182,6 +190,10 @@ mod tests {
 
     #[test]
     fn test_resolve_device_configs() {
+        if std::env::var_os("CI").is_some() {
+            println!("Skipping CPAL/WASAPI hardware test in headless CI environment.");
+            return;
+        }
         let host = cpal::default_host();
         if let Some(device) = host.default_input_device() {
             let config = device::resolve_input_config(&device);
